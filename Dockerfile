@@ -42,6 +42,10 @@ RUN --mount=type=cache,target=/root/.npm \
 FROM alpine:3.24 AS runtime
 
 ENV NODE_ENV=production
+# This server has a small, bounded working set. Keeping V8's heap below the
+# default avoids reserving hundreds of MiB in constrained container hosts.
+# Deployments that need a different budget can override NODE_OPTIONS.
+ENV NODE_OPTIONS="--max-old-space-size=64 --max-semi-space-size=4"
 
 WORKDIR /app
 
@@ -66,6 +70,6 @@ USER nodejs
 EXPOSE 3000
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
-  CMD ["node", "-e", "fetch('http://127.0.0.1:3000/api/health').then((response) => process.exit(response.ok ? 0 : 1)).catch(() => process.exit(1))"]
+  CMD ["wget", "-q", "-T", "5", "-O", "/dev/null", "http://127.0.0.1:3000/api/health"]
 
 CMD ["node", "server/index.js"]

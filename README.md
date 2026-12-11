@@ -125,6 +125,17 @@ Treat `CACHE_ADMIN_TOKEN` like a password. Do not put it in the Plex JSON config
 | `ART_CACHE_TTL_SECONDS` | `86400` | Artwork cache lifetime, in seconds. |
 | `ART_CACHE_MAX_BYTES` | `209715200` | Maximum total artwork cache size, in bytes. |
 | `CACHE_ADMIN_TOKEN` | unset | Enables cache administration endpoints. |
+| `NODE_OPTIONS` | `--max-old-space-size=64 --max-semi-space-size=4` | V8 memory budget used by the container image. Override only if this app has unusually large session payloads. |
+
+The published image caps Node's V8 heap at 64 MiB. This suits the normal now-playing workload while leaving room for the operating system and network buffers. It does not cap image-download buffers: lower `ART_MAX_BYTES` as well when a strict container memory limit is required. For example:
+
+```yaml
+services:
+  pla-np:
+    mem_limit: 128m
+    environment:
+      ART_MAX_BYTES: 2097152
+```
 
 For Docker Compose, pass the admin token through the environment rather than storing it in the image:
 

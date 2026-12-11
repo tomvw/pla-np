@@ -39,7 +39,7 @@ RUN --mount=type=cache,target=/root/.npm \
     npm ci --omit=dev --omit=optional --ignore-scripts --no-audit --no-fund
 
 # --- Minimal runtime stage ---
-FROM alpine:3.24 AS runtime
+FROM alpine:3.25 AS runtime
 
 ENV NODE_ENV=production
 # This server has a small, bounded working set. Keeping V8's heap below the

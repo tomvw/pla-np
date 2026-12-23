@@ -1,6 +1,6 @@
 # pla-np
 
-A lightweight Plex “Now Playing” display for music built with Svelte.
+A lightweight multi-server “Now Playing” display for music built with Svelte. Supports Plex, Jellyfin, and any Subsonic-compatible server (Navidrome, Gonic, Airsonic, etc.).
 
 The project was vibe-coded with AI assistance. It is shared transparently as an experimental personal project; review and adapt the configuration and deployment setup for your own environment.
 
@@ -53,7 +53,22 @@ The app will be available at `http://localhost:3000`.
 
 ## Configuration
 
-Copy the example file to `config/plex.config.json` and update it:
+pla-np reads one JSON config file per source from the `config/` directory.
+The source type is inferred from the file name (`plex.config.json`,
+`jellyfin.config.json`, `subsonic.config.json`) or set explicitly with a
+`"type"` key. Any file matching `*.config.json` is loaded and validated
+independently, so a broken source never takes the others down. All sources are
+merged into a single now-playing list for the frontend.
+
+Create a config file per source you use:
+
+```bash
+cp config/plex.config.json.example config/plex.config.json
+cp config/jellyfin.config.json.example config/jellyfin.config.json
+cp config/subsonic.config.json.example config/subsonic.config.json
+```
+
+Example Plex config:
 
 ```json
 {
@@ -89,6 +104,22 @@ Copy the example file to `config/plex.config.json` and update it:
 | `LOW_POWER_MODE` | boolean | Reduce animation and refresh work. |
 | `IMAGE_CACHE_ENABLED` | boolean | Enable the server-side artwork cache. |
 
+Jellyfin and Subsonic configs use the same shared options. Their source-specific keys are:
+
+| Option | Values | Description |
+| :-- | :-- | :-- |
+| `JELLYFIN_URL` | URL | URL of the Jellyfin server. |
+| `JELLYFIN_TOKEN` | string | Jellyfin API key (Dashboard → Advanced → API Keys). Sent as `X-Emby-Token`. |
+| `SUBSONIC_URL` | URL | URL of the Subsonic-compatible server. |
+| `SUBSONIC_API_KEY` | string | Subsonic API key (sent as-is via `t`, per the OpenSubsonic auth spec). Alternative to `SUBSONIC_USER` + `SUBSONIC_PASSWORD`. |
+| `SUBSONIC_USER` + `SUBSONIC_PASSWORD` | strings | Password is MD5-hashed before being sent as `t`, per the legacy OpenSubsonic auth scheme. |
+
+`/api/health` reports the state of every loaded source:
+
+```json
+{ "status": "ok", "sources": [{ "type": "jellyfin", "name": "jellyfin.config.json", "valid": true }] }
+```
+
 Configuration is kept server-side. The Plex token is not sent to the browser. Changes are detected automatically while the server is running.
 
 ## Artwork cache
@@ -120,7 +151,7 @@ Treat `CACHE_ADMIN_TOKEN` like a password. Do not put it in the Plex JSON config
 | Variable | Default | Description |
 | :-- | --: | :-- |
 | `PORT` | `3000` | TCP port used by the application. |
-| `PLEX_REQUEST_TIMEOUT_MS` | `10000` | Timeout for Plex sessions and artwork requests. |
+| `REQUEST_TIMEOUT_MS` | `10000` | Timeout for source session and artwork requests (`PLEX_REQUEST_TIMEOUT_MS` is still accepted). |
 | `ART_MAX_BYTES` | `10485760` | Maximum size of one artwork response, in bytes. |
 | `ART_CACHE_TTL_SECONDS` | `86400` | Artwork cache lifetime, in seconds. |
 | `ART_CACHE_MAX_BYTES` | `209715200` | Maximum total artwork cache size, in bytes. |

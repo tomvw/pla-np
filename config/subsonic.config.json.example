@@ -1,0 +1,16 @@
+{
+  "type": "subsonic",
+  "SUBSONIC_URL": "http://your.subsonic.url",
+  "SUBSONIC_USER": "your-username",
+  "SUBSONIC_API_KEY": "your-plaintext-password-or-api-key",
+  "LOG_LEVEL": "info",
+  "PLAYERS": [],
+  "USERS": [],
+  "LIBRARIES": [],
+  "SHOW_USERNAME": true,
+  "IMAGE_CACHE_ENABLED": true,
+  "LOW_POWER_MODE": false,
+  "SHOW_MEDIAINFO": true,
+  "SHOW_CLIENTINFO": true,
+  "SHOW_PROGRESS": true
+}

@@ -11,22 +11,64 @@ const OPTIONAL_BOOLEAN_KEYS = [
 
 const OPTIONAL_LIST_KEYS = ["PLAYERS", "USERS", "LIBRARIES"];
 
+export const SOURCE_TYPES = ["plex", "jellyfin", "subsonic"];
+
+function isNonEmptyString(value) {
+  return typeof value === "string" && value.trim() !== "";
+}
+
+function checkUrl(errors, value, name) {
+  if (typeof value !== "string" || !value.trim()) {
+    errors.push(`${name} must be a non-empty string`);
+  } else {
+    try {
+      const url = new URL(value);
+      if (!["http:", "https:"].includes(url.protocol)) errors.push(`${name} must use http or https`);
+    } catch {
+      errors.push(`${name} must be a valid URL`);
+    }
+  }
+}
+
+function validateSource(errors, config, type) {
+  if (type === "plex") {
+    checkUrl(errors, config.PLEX_URL, "PLEX_URL");
+    if (!isNonEmptyString(config.PLEX_TOKEN)) {
+      errors.push("PLEX_TOKEN must be a non-empty string");
+    }
+    return;
+  }
+
+  if (type === "jellyfin") {
+    checkUrl(errors, config.JELLYFIN_URL, "JELLYFIN_URL");
+    if (!isNonEmptyString(config.JELLYFIN_TOKEN)) {
+      errors.push("JELLYFIN_TOKEN must be a non-empty string");
+    }
+    return;
+  }
+
+  if (type === "subsonic") {
+    checkUrl(errors, config.SUBSONIC_URL, "SUBSONIC_URL");
+    if (!isNonEmptyString(config.SUBSONIC_API_KEY)) {
+      if (!isNonEmptyString(config.SUBSONIC_USER)) {
+        errors.push("SUBSONIC_USER must be a non-empty string");
+      }
+      if (!isNonEmptyString(config.SUBSONIC_PASSWORD)) {
+        errors.push("SUBSONIC_PASSWORD must be a non-empty string");
+      }
+    }
+  }
+}
+
 export function validateConfig(value) {
   const errors = [];
   const config = value && typeof value === "object" && !Array.isArray(value) ? value : {};
 
-  if (typeof config.PLEX_URL !== "string" || !config.PLEX_URL.trim()) {
-    errors.push("PLEX_URL must be a non-empty string");
+  const type = config.type === undefined ? "plex" : config.type;
+  if (!SOURCE_TYPES.includes(type)) {
+    errors.push(`type must be one of: ${SOURCE_TYPES.join(", ")}`);
   } else {
-    try {
-      const url = new URL(config.PLEX_URL);
-      if (!["http:", "https:"].includes(url.protocol)) errors.push("PLEX_URL must use http or https");
-    } catch {
-      errors.push("PLEX_URL must be a valid URL");
-    }
-  }
-  if (typeof config.PLEX_TOKEN !== "string" || !config.PLEX_TOKEN.trim()) {
-    errors.push("PLEX_TOKEN must be a non-empty string");
+    validateSource(errors, config, type);
   }
   if (config.LOG_LEVEL !== undefined && !Object.hasOwn(LOG_LEVELS, String(config.LOG_LEVEL).toLowerCase())) {
     errors.push("LOG_LEVEL is invalid");

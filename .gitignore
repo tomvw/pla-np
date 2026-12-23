@@ -53,3 +53,5 @@ cache/
 # Misc
 # =========================
 coverage/
+.clineignore
+.clinerules

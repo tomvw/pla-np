@@ -1,0 +1,8 @@
+{
+  "TYPE": "jellyfin",
+  "JELLYFIN_URL": "http://your.jellyfin.url",
+  "JELLYFIN_TOKEN": "your-jellyfin-api-key",
+  "PLAYERS": [],
+  "USERS": [],
+  "LIBRARIES": []
+}

@@ -1,0 +1,10 @@
+{
+  "LOG_LEVEL": "info",
+  "ARTIST_DISPLAY": "both",
+  "SHOW_USERNAME": true,
+  "SHOW_PROGRESS": true,
+  "SHOW_MEDIAINFO": true,
+  "SHOW_CLIENTINFO": true,
+  "LOW_POWER_MODE": false,
+  "IMAGE_CACHE_ENABLED": true
+}

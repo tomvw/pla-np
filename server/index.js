@@ -3,7 +3,16 @@ import fs from "fs";
 import path from "path";
 import { fileURLToPath } from "url";
 import crypto from "crypto";
-import { LOG_LEVELS, parsePositiveInteger, validateConfig } from "./config.js";
+import {
+  APP_CONFIG_KEYS,
+  LOG_LEVELS,
+  normalizeSourceType,
+  parsePositiveInteger,
+  validateAppConfig,
+  validateConfig,
+} from "./config.js";
+import { getSource, inferTypeFromConfigPath, secretKeys as ALL_SECRET_KEYS } from "./sources/index.js";
+import { detectRasterImageContentType } from "./sources/util.js";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -23,22 +32,23 @@ app.use((req, res, next) => {
 const PORT = parsePositiveInteger(process.env.PORT, 3000);
 
 const DEFAULT_LOG_LEVEL = "info";
-const REQUEST_TIMEOUT_MS = parsePositiveInteger(process.env.PLEX_REQUEST_TIMEOUT_MS, 10000);
+// Neutral name; PLEX_REQUEST_TIMEOUT_MS still honored as a legacy fallback.
+const REQUEST_TIMEOUT_MS = parsePositiveInteger(
+  process.env.REQUEST_TIMEOUT_MS ?? process.env.PLEX_REQUEST_TIMEOUT_MS,
+  10000,
+);
 const ART_MAX_BYTES = parsePositiveInteger(process.env.ART_MAX_BYTES, 10 * 1024 * 1024);
 const CACHE_ADMIN_TOKEN = process.env.CACHE_ADMIN_TOKEN || "";
 const RASTER_ART_CONTENT_TYPES = new Set([
+  "image/avif",
   "image/gif",
   "image/jpeg",
   "image/png",
   "image/webp",
 ]);
-const ALLOWED_ART_PATH_PREFIXES = [
-  "/library/metadata/",
-  "/photo/:/transcode",
-];
 
 function getLogLevel() {
-  const configured = String(config?.LOG_LEVEL || DEFAULT_LOG_LEVEL).toLowerCase();
+  const configured = String(appConfig?.LOG_LEVEL ?? DEFAULT_LOG_LEVEL).toLowerCase();
   return Object.hasOwn(LOG_LEVELS, configured) ? configured : DEFAULT_LOG_LEVEL;
 }
 
@@ -49,6 +59,23 @@ function log(level, message, details) {
   if (level === "error") console.error(output);
   else if (level === "warn") console.warn(output);
   else console.log(output);
+}
+
+function getSubsonicArtworkError(contentType, buffer) {
+  if (!contentType.includes("json")) return null;
+  let payload;
+  try {
+    payload = JSON.parse(buffer.toString("utf8"));
+  } catch {
+    return null;
+  }
+  const body = payload?.["subsonic-response"] ?? payload;
+  const error = body?.error;
+  if (!error) return null;
+  return {
+    code: String(error.code ?? ""),
+    message: String(error.message ?? "unknown").slice(0, 200),
+  };
 }
 
 // Image cache configuration (top-level so it's initialized once)
@@ -131,57 +158,156 @@ async function cleanupCache() {
 setInterval(cleanupCache, 60 * 60 * 1000);
 cleanupCache().catch(() => {});
 
-// Load config from repo config/plex.config.json (kept out of frontend)
+// Load source configs from config/*.config.json (kept out of frontend).
+// Each file holds one source (type inferred from the file name when absent);
+// every file is validated independently so one bad source can't break the rest.
+const CONFIG_DIR = path.resolve(__dirname, "..", "config");
+const CONFIG_FILE_RE = /\.config\.json$/i;
+// Global app settings (LOG_LEVEL, ARTIST_DISPLAY, SHOW_* flags, LOW_POWER_MODE,
+// IMAGE_CACHE_ENABLED) live in config/app.config.json. Per-server files hold
+// connection-only settings; any global keys found in them are stripped on load.
+const APP_CONFIG_FILE_NAME = "app.config.json";
 let config = {};
-let configVersion = "";
+let appConfig = {};
+let appConfigErrors = [];
 let configErrors = [];
-const cfgPath = path.resolve(__dirname, "..", "config", "plex.config.json");
+let sources = [];
+let configSignature = "";
 
 function isImageCacheEnabled() {
-  return config.IMAGE_CACHE_ENABLED === undefined
+  return appConfig.IMAGE_CACHE_ENABLED === undefined
     ? true
-    : Boolean(config.IMAGE_CACHE_ENABLED);
+    : Boolean(appConfig.IMAGE_CACHE_ENABLED);
 }
 
-function loadConfig() {
+function loadSourceConfigs() {
+  const loaded = [];
+  let fileNames = [];
   try {
-    const raw = fs.readFileSync(cfgPath, "utf8");
-    const parsed = JSON.parse(raw);
-    config = parsed || {};
-    configErrors = validateConfig(config);
-    configVersion = crypto.createHash("sha256").update(raw).digest("hex");
-    log("info", "Loaded server config", {
-      path: cfgPath,
-      logLevel: getLogLevel(),
-      plexUrl: config.PLEX_URL || null,
-      configErrors,
-    });
+    fileNames = fs.readdirSync(CONFIG_DIR);
+  } catch {
+    fileNames = [];
+  }
+  const app = loadAppConfigFile();
+  appConfig = app.parsed;
+  appConfigErrors = app.errors.map((error) => ({ name: APP_CONFIG_FILE_NAME, error }));
+
+  for (const fileName of fileNames.sort()) {
+    if (fileName.toLowerCase() === APP_CONFIG_FILE_NAME) continue;
+    if (!CONFIG_FILE_RE.test(fileName)) continue;
+    const filePath = path.join(CONFIG_DIR, fileName);
+    const inferredType = inferTypeFromConfigPath(filePath);
+    try {
+      const raw = fs.readFileSync(filePath, "utf8");
+      const parsed = JSON.parse(raw) || {};
+      // Global app keys belong in config/app.config.json only; strip them so a
+      // per-server file cannot override app-wide settings.
+      for (const key of APP_CONFIG_KEYS) {
+        if (parsed[key] !== undefined) {
+          delete parsed[key];
+          console.warn(`Ignoring "${key}" in ${fileName}; set it in ${APP_CONFIG_FILE_NAME} instead.`);
+        }
+      }
+      // Uppercase "TYPE" is the normalized spelling; map it onto the lowercase
+      // key so the rest of the loader (and validateConfig) stays uniform.
+      if (parsed.TYPE !== undefined && parsed.type === undefined) {
+        parsed.type = normalizeSourceType(parsed.TYPE);
+      }
+      if (parsed.type === undefined || parsed.type === null) parsed.type = inferredType;
+      const errors = validateConfig(parsed);
+      loaded.push({
+        type: parsed.type,
+        name: fileName,
+        cfg: parsed,
+        errors,
+        signature: `${fileName}:${crypto.createHash("sha256").update(raw).digest("hex").slice(0, 12)}`,
+      });
+    } catch (err) {
+      log("error", "Failed to load server config", { error: err.message, path: filePath });
+      loaded.push({
+        type: inferredType,
+        name: fileName,
+        cfg: {},
+        errors: ["Failed to parse config file"],
+        signature: "",
+      });
+    }
+  }
+  sources = loaded;
+  const primary = loaded.find((entry) => entry.errors.length === 0);
+  config = primary ? primary.cfg : {};
+  configErrors = [
+    ...appConfigErrors.map((entry) => `${entry.name}: ${entry.error}`),
+    ...loaded.flatMap((entry) =>
+      entry.errors.map((error) => `${entry.name}: ${error}`),
+    ),
+  ];
+  configSignature = loaded
+    .map((entry) => entry.signature)
+    .filter(Boolean)
+    .sort()
+    .join("|");
+  log("info", "Loaded server config", {
+    sources: loaded.map((entry) => ({ type: entry.type, name: entry.name, errors: entry.errors.length })),
+    logLevel: getLogLevel(),
+    configErrors,
+  });
+}
+
+// Reads the global app config (config/app.config.json). Falls back to the
+// built-in defaults (empty object) when the file is missing or invalid.
+function loadAppConfigFile() {
+  const filePath = path.join(CONFIG_DIR, APP_CONFIG_FILE_NAME);
+  let parsed = {};
+  let errors = [];
+
+  try {
+    const raw = fs.readFileSync(filePath, "utf8");
+    parsed = JSON.parse(raw) || {};
+    errors = validateAppConfig(parsed);
+    if (errors.length) {
+      console.error(`Global app config is invalid; using defaults: ${errors.join("; ")}`);
+      parsed = {};
+    }
   } catch (err) {
-    log("error", "Failed to load server config", { error: err.message, path: cfgPath });
+    if (fs.existsSync(filePath)) {
+      errors = ["Failed to parse app.config.json"];
+      console.error("Failed to parse config/app.config.json:", err.message);
+      parsed = {};
+    }
+  }
+
+  return { parsed, errors };
+}
+
+// Cheap freshness check: re-reads only when the set of config files changes
+// (name, mtime, or size). Called per request, so edits hot-reload promptly.
+function configDirSignature() {
+  try {
+    return fs
+      .readdirSync(CONFIG_DIR)
+      .filter((fileName) => CONFIG_FILE_RE.test(fileName))
+      .sort()
+      .map((fileName) => {
+        const stat = fs.statSync(path.join(CONFIG_DIR, fileName));
+        return `${fileName}:${stat.mtimeMs}:${stat.size}`;
+      })
+      .join("|");
+  } catch {
+    return "";
   }
 }
 
 function ensureFreshConfig() {
-  try {
-    const raw = fs.readFileSync(cfgPath, "utf8");
-    const nextVersion = crypto.createHash("sha256").update(raw).digest("hex");
-    if (nextVersion !== configVersion) {
-      log("info", "Configuration changed; reloading");
-      loadConfig();
-    }
-  } catch (err) {
-    log("warn", "Failed to read server config", { error: err.message });
+  const signature = configDirSignature();
+  if (signature !== configSignature) {
+    log("info", "Config changed; reloading source configs");
+    loadSourceConfigs();
   }
 }
 
-function getPlexHeaders({ accept = "application/json" } = {}) {
-  return {
-    Accept: accept,
-    "X-Plex-Token": config.PLEX_TOKEN,
-    "X-Plex-Product": "pla-np",
-    "X-Plex-Client-Identifier": "pla-np",
-    "X-Plex-Pms-Api-Version": "1.2.0",
-  };
+function activeSources() {
+  return sources.filter((entry) => entry.errors.length === 0);
 }
 
 function normalizedFilterValues(values) {
@@ -195,10 +321,10 @@ function firstNestedValue(item, key) {
   return Array.isArray(value) ? value[0] : value;
 }
 
-function sessionMatchesFilters(session) {
-  const players = normalizedFilterValues(config.PLAYERS);
-  const users = normalizedFilterValues(config.USERS);
-  const libraries = normalizedFilterValues(config.LIBRARIES);
+function sessionMatchesFilters(session, cfg = config) {
+  const players = normalizedFilterValues(cfg.PLAYERS);
+  const users = normalizedFilterValues(cfg.USERS);
+  const libraries = normalizedFilterValues(cfg.LIBRARIES);
   const player = String(firstNestedValue(session?.Player, "title") || "").toLowerCase().trim();
   const user = String(firstNestedValue(session?.User, "title") || "").toLowerCase().trim();
   const library = String(session?.librarySectionTitle || "").toLowerCase().trim();
@@ -210,7 +336,7 @@ function sessionMatchesFilters(session) {
   );
 }
 
-function filterSessionPayload(payload) {
+function filterSessionPayload(payload, cfg) {
   if (!payload || typeof payload !== "object" || !payload.MediaContainer) {
     return payload;
   }
@@ -221,32 +347,9 @@ function filterSessionPayload(payload) {
     ...payload,
     MediaContainer: {
       ...payload.MediaContainer,
-      Metadata: metadata.filter(sessionMatchesFilters),
+      Metadata: metadata.filter((track) => sessionMatchesFilters(track, cfg)),
     },
   };
-}
-
-function resolveArtworkUrl(thumb, plexUrlValue = config.PLEX_URL) {
-  if (typeof thumb !== "string" || !thumb.trim()) throw new Error("Missing thumb");
-  if (!thumb.startsWith("/") || thumb.startsWith("//")) {
-    throw new Error("Artwork path must be relative");
-  }
-  let rawPath;
-  try {
-    rawPath = decodeURIComponent(thumb.split(/[?#]/, 1)[0]);
-  } catch {
-    throw new Error("Artwork path is invalid");
-  }
-  if (rawPath.split("/").some((segment) => segment === "." || segment === "..")) {
-    throw new Error("Artwork path must not contain dot segments");
-  }
-  const plexUrl = new URL(plexUrlValue);
-  const target = new URL(thumb, plexUrl);
-  if (!ALLOWED_ART_PATH_PREFIXES.some((prefix) => target.pathname.startsWith(prefix))) {
-    throw new Error("Unsupported artwork path");
-  }
-  target.searchParams.delete("X-Plex-Token");
-  return target;
 }
 
 async function fetchWithTimeout(url, options = {}) {
@@ -288,22 +391,8 @@ function requireCacheAdmin(req, res, next) {
   next();
 }
 
-// initial load
-loadConfig();
-
-// Watch the config file for changes and reload automatically.
-// Use fs.watchFile for cross-platform stability and a 1s polling interval.
-try {
-  fs.watchFile(cfgPath, { interval: 1000 }, (curr, prev) => {
-    // mtime changed
-    if (curr.mtimeMs !== prev.mtimeMs) {
-      log("info", "Configuration file changed; reloading");
-      loadConfig();
-    }
-  });
-} catch (err) {
-  log("warn", "Failed to watch config file", { error: err.message });
-}
+// initial load; configs are also re-read on demand (see ensureFreshConfig)
+loadSourceConfigs();
 
 // Serve built frontend
 const distPath = path.resolve(__dirname, "..", "dist");
@@ -311,13 +400,21 @@ if (fs.existsSync(distPath)) {
   app.use(express.static(distPath));
 }
 
-// API: return public config (without token)
+// API: return public config (secrets stripped for every known source type)
 app.get("/api/config", (req, res) => {
   ensureFreshConfig();
-  if (configErrors.length) return res.status(503).json({ error: "Invalid Plex configuration", details: configErrors });
-  const { PLEX_TOKEN, ...publicCfg } = config || {};
+  if (!activeSources().length) {
+    return res
+      .status(503)
+      .json({ error: "Invalid source configuration", details: configErrors });
+  }
+  const secretKeySet = new Set(ALL_SECRET_KEYS);
+  // App-wide display settings come from the global app config; per-server
+  // files are connection-only (global keys are stripped on load).
+  const publicCfg = { ...config, ...appConfig };
+  for (const key of secretKeySet) delete publicCfg[key];
   res.json({
-    CONFIG_VERSION: publicCfg.CONFIG_VERSION || configVersion,
+    CONFIG_VERSION: publicCfg.CONFIG_VERSION,
     SHOW_USERNAME: publicCfg.SHOW_USERNAME,
     SHOW_PROGRESS: publicCfg.SHOW_PROGRESS,
     SHOW_MEDIAINFO: publicCfg.SHOW_MEDIAINFO,
@@ -331,78 +428,89 @@ app.get("/api/config", (req, res) => {
   });
 });
 
-// API: proxy sessions from Plex, keeping token server-side
+// API: merge now-playing tracks from every valid source config into one
+// Plex-shaped payload (server-side, so tokens never reach the browser).
 app.get("/api/sessions", async (req, res) => {
   ensureFreshConfig();
-  if (configErrors.length || !config || !config.PLEX_URL || !config.PLEX_TOKEN) {
-    log("error", "Cannot connect to Plex: incomplete configuration", {
-      hasUrl: Boolean(config?.PLEX_URL),
-      hasToken: Boolean(config?.PLEX_TOKEN),
+  const active = activeSources();
+  if (!active.length) {
+    log("error", "Cannot fetch sessions: no valid source configuration", {
+      configErrors,
     });
-    return res.status(500).send("Plex config not available");
+    return res
+      .status(503)
+      .json({ error: "Source config not available", details: configErrors });
   }
   const startedAt = Date.now();
-  try {
-    const url = `${config.PLEX_URL.replace(/\/$/, "")}/status/sessions`;
-    log("debug", "Requesting Plex sessions", { url });
-    const proxied = await fetchWithTimeout(url, {
-      headers: getPlexHeaders(),
-    });
-    if (!proxied.ok) {
-      log("warn", "Plex sessions request failed", {
-        status: proxied.status,
-        durationMs: Date.now() - startedAt,
-      });
-      return res.status(502).send("Failed to fetch sessions");
-    }
-
-    const contentType = proxied.headers.get("content-type") || "application/json";
-    const text = await proxied.text();
-    let responseBody = text;
-    if (contentType.toLowerCase().includes("application/json")) {
+  const errors = [];
+  const tracks = [];
+  await Promise.all(
+    active.map(async (entry) => {
       try {
-        responseBody = JSON.stringify(filterSessionPayload(JSON.parse(text)));
+        log("debug", "Requesting sessions", { source: entry.name });
+        const sourceTracks = await getSource(entry.type).fetchSessions(
+          entry.cfg,
+          fetchWithTimeout,
+        );
+        for (const track of sourceTracks) {
+          if (!sessionMatchesFilters(track, entry.cfg)) continue;
+          tracks.push({
+            ...track,
+            sourceType: entry.type,
+            sourceServer: entry.name,
+          });
+        }
       } catch (err) {
-        log("warn", "Plex returned invalid JSON", { error: err.message });
-        return res.status(502).send("Plex returned invalid session data");
+        errors.push(`${entry.name}: ${err.message}`);
+        log("warn", "Source session fetch failed", {
+          source: entry.name,
+          error: err.message,
+          durationMs: Date.now() - startedAt,
+        });
       }
-    }
-    log("debug", "Plex sessions request succeeded", {
-      status: proxied.status,
-      durationMs: Date.now() - startedAt,
-      bytes: Buffer.byteLength(text),
-    });
-    res.type(contentType).send(responseBody);
-  } catch (err) {
-    log("error", "Error connecting to Plex sessions", {
-      error: err.message,
-      durationMs: Date.now() - startedAt,
-    });
-    res.status(502).send("Failed to fetch sessions");
+    }),
+  );
+  if (!tracks.length && errors.length) {
+    return res.status(502).send("Failed to fetch sessions");
   }
+  log("debug", "Sessions request succeeded", {
+    sources: active.length,
+    tracks: tracks.length,
+    durationMs: Date.now() - startedAt,
+  });
+  res.json({ MediaContainer: { size: tracks.length, Metadata: tracks } });
 });
 
-// API: proxy artwork/thumbs so token is not exposed to clients
+// API: proxy artwork/thumbs so credentials are not exposed to clients
 app.get("/api/art", async (req, res) => {
   ensureFreshConfig();
   const thumb = req.query.thumb;
   if (!thumb) return res.status(400).send("Missing thumb");
-  if (configErrors.length || !config || !config.PLEX_URL || !config.PLEX_TOKEN) {
-    log("error", "Cannot fetch artwork: incomplete Plex configuration");
-    return res.status(500).send("Plex config not available");
+  if (!activeSources().length) {
+    log("error", "Cannot fetch artwork: no valid source configuration", {
+      configErrors,
+    });
+    return res
+      .status(503)
+      .json({ error: "Source config not available", details: configErrors });
   }
   CACHE_REQUESTS++;
 
   try {
-    // Build target URL and a cache key that excludes the token
-    let target;
-    try {
-      target = resolveArtworkUrl(thumb);
-    } catch (err) {
-      return res.status(400).send(err.message);
+    // Delegate path validation and auth to the first source adapter that
+    // recognizes the artwork path (first match wins).
+    let resolved = null;
+    for (const entry of activeSources()) {
+      try {
+        resolved = getSource(entry.type).resolveArtwork(thumb, entry.cfg);
+        break;
+      } catch {
+        // Not this source's artwork path; try the next adapter.
+      }
     }
-    const targetUrl = target.toString();
-    const keyStr = targetUrl;
+    if (!resolved) return res.status(400).send("Unsupported artwork path");
+    const targetUrl = resolved.url.toString();
+    const keyStr = resolved.cacheKey || targetUrl;
 
     const hash = crypto.createHash("sha256").update(keyStr).digest("hex");
     const dataPath = path.join(CACHE_DIR, hash);
@@ -449,24 +557,30 @@ app.get("/api/art", async (req, res) => {
       }
     }
 
-    // Miss: fetch from Plex and cache when enabled
+    // Miss: fetch from the source server and cache when enabled
     CACHE_MISSES++;
     const proxied = await fetchWithTimeout(targetUrl, {
       redirect: "error",
-      headers: getPlexHeaders({ accept: "image/*,*/*" }),
+      headers: resolved.headers,
     });
     if (!proxied.ok) {
-      log("warn", "Plex artwork request failed", { status: proxied.status });
+      log("warn", "Source artwork request failed", { status: proxied.status });
       return res.status(502).send("Failed to fetch art");
     }
-    const contentType = (proxied.headers.get("content-type") || "image/jpeg")
+    const upstreamContentType = (proxied.headers.get("content-type") || "unknown")
       .split(";", 1)[0]
       .trim()
       .toLowerCase();
-    if (!RASTER_ART_CONTENT_TYPES.has(contentType)) {
-      return res.status(502).send("Plex returned a non-image artwork response");
-    }
     const buffer = await readLimitedBody(proxied, ART_MAX_BYTES);
+    const contentType = detectRasterImageContentType(buffer);
+    if (!contentType) {
+      log("warn", "Source returned a non-image artwork response", {
+        contentType: upstreamContentType,
+        bytes: buffer.length,
+        subsonicError: getSubsonicArtworkError(upstreamContentType, buffer),
+      });
+      return res.status(502).send("Source returned a non-image artwork response");
+    }
 
     if (cacheEnabled) {
       const tempSuffix = `${process.pid}.${crypto.randomUUID()}`;
@@ -496,7 +610,7 @@ app.get("/api/art", async (req, res) => {
     );
     res.send(buffer);
   } catch (err) {
-    log("error", "Error fetching artwork from Plex", { error: err.message });
+    log("error", "Error fetching artwork", { error: err.message });
     res.status(502).send("Failed to fetch art");
   }
 });
@@ -588,8 +702,22 @@ app.post("/api/cache-clear", requireCacheAdmin, async (req, res) => {
 
 app.get("/api/health", (req, res) => {
   ensureFreshConfig();
-  if (configErrors.length) return res.status(503).json({ status: "unhealthy", details: configErrors });
-  res.json({ status: "ok" });
+  if (!activeSources().length) {
+    return res.status(503).json({ status: "unhealthy", details: configErrors });
+  }
+  res.json({
+    status: "ok",
+    sources: sources.map((entry) => ({
+      type: entry.type,
+      name: entry.name,
+      valid: entry.errors.length === 0,
+    })),
+    app: {
+      name: APP_CONFIG_FILE_NAME,
+      valid: appConfigErrors.length === 0,
+      errors: appConfigErrors.map((entry) => entry.error),
+    },
+  });
 });
 
 // Fallback to index.html for SPA routes (but don't catch API routes).
@@ -608,4 +736,4 @@ if (process.argv[1] && path.resolve(process.argv[1]) === __filename) {
   });
 }
 
-export { app, filterSessionPayload, resolveArtworkUrl, readLimitedBody };
+export { app, filterSessionPayload, readLimitedBody };

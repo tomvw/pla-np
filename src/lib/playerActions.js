@@ -2,13 +2,11 @@ export function marquee(
   node,
   { lowPowerMode = false, pageVisible = true, baseSpeed = 30, pauseDuration = 2000 } = {},
 ) {
-  if (lowPowerMode) return;
-
   const span = node.querySelector("span");
   if (!span) return;
 
-  span.style.display = "inline-block";
-  span.style.whiteSpace = "nowrap";
+  const originalDisplay = span.style.display;
+  const originalWhiteSpace = span.style.whiteSpace;
 
   const slide = node.closest(".fade-slide");
   const isActive = () => {
@@ -17,6 +15,9 @@ export function marquee(
   };
 
   let animation = null;
+  let resizeObserver = null;
+  let slideObserver = null;
+  let textObserver = null;
 
   function stopAnimation(reset = true) {
     if (animation) {
@@ -26,8 +27,21 @@ export function marquee(
     if (reset) span.style.transform = "";
   }
 
+  function restoreSpanStyles() {
+    span.style.display = originalDisplay;
+    span.style.whiteSpace = originalWhiteSpace;
+  }
+
   function refreshAnimation() {
     stopAnimation();
+
+    if (lowPowerMode) {
+      restoreSpanStyles();
+      return;
+    }
+
+    span.style.display = "inline-block";
+    span.style.whiteSpace = "nowrap";
 
     if (!isActive()) return;
 
@@ -58,67 +72,100 @@ export function marquee(
     );
   }
 
-  const resizeObserver = new ResizeObserver(() => {
-    refreshAnimation();
-  });
-  resizeObserver.observe(node);
+  function disconnectObservers() {
+    resizeObserver?.disconnect();
+    resizeObserver = null;
+    slideObserver?.disconnect();
+    slideObserver = null;
+    textObserver?.disconnect();
+    textObserver = null;
+  }
 
-  let slideObserver = null;
-  if (slide) {
-    slideObserver = new MutationObserver(() => {
-      if (isActive()) {
-        refreshAnimation();
-      } else {
-        stopAnimation();
-      }
-    });
-    slideObserver.observe(slide, {
-      attributes: true,
-      attributeFilter: ["class"],
+  function connectObservers() {
+    if (resizeObserver) return;
+
+    resizeObserver = new ResizeObserver(refreshAnimation);
+    resizeObserver.observe(node);
+
+    if (slide) {
+      slideObserver = new MutationObserver(() => {
+        if (isActive()) {
+          refreshAnimation();
+        } else {
+          stopAnimation();
+        }
+      });
+      slideObserver.observe(slide, {
+        attributes: true,
+        attributeFilter: ["class"],
+      });
+    }
+
+    textObserver = new MutationObserver(refreshAnimation);
+    textObserver.observe(span, {
+      childList: true,
+      characterData: true,
+      subtree: true,
     });
   }
 
-  const textObserver = new MutationObserver(() => {
+  if (lowPowerMode) {
+    restoreSpanStyles();
+  } else {
+    connectObservers();
     refreshAnimation();
-  });
-  textObserver.observe(span, {
-    childList: true,
-    characterData: true,
-    subtree: true,
-  });
-
-  refreshAnimation();
+  }
 
   return {
     update(nextParams = {}) {
-      lowPowerMode = !!nextParams.lowPowerMode;
+      lowPowerMode =
+        nextParams.lowPowerMode === undefined
+          ? lowPowerMode
+          : !!nextParams.lowPowerMode;
       pageVisible = nextParams.pageVisible ?? pageVisible;
       baseSpeed = nextParams.baseSpeed ?? baseSpeed;
       pauseDuration = nextParams.pauseDuration ?? pauseDuration;
 
       if (lowPowerMode) {
         stopAnimation();
+        disconnectObservers();
+        restoreSpanStyles();
         return;
       }
 
+      connectObservers();
       refreshAnimation();
     },
     destroy() {
       stopAnimation();
-      resizeObserver.disconnect();
-      if (slideObserver) slideObserver.disconnect();
-      textObserver.disconnect();
-      span.style.transform = "";
+      disconnectObservers();
+      restoreSpanStyles();
     },
   };
 }
 
 export function smoothImage(node, params) {
-  let { src, isBg = false, lowPowerMode = false } = params || {};
-  let lastSrc = null;
+  let { src, fallbackSrc, isBg = false, lowPowerMode = false } = params || {};
+  let lastSrc = Symbol("uninitialized");
   let pending = null;
+  let directImageError = null;
 
   const parent = node.parentElement;
+
+  function clearDirectImageError() {
+    if (!directImageError) return;
+    node.removeEventListener("error", directImageError);
+    directImageError = null;
+  }
+
+  function setFallbackDirect() {
+    if (!fallbackSrc) return;
+    if (isBg) {
+      node.style.backgroundImage = `url("${fallbackSrc}")`;
+    } else {
+      node.src = fallbackSrc;
+    }
+  }
 
   function fadeOutOldBackground(url, transitionMs, easing) {
     const previousBackground = node.style.backgroundImage;
@@ -184,18 +231,34 @@ export function smoothImage(node, params) {
     }, transitionMs + 100);
   }
 
-  function doLoad(newSrc) {
-    if (!newSrc) return;
-
-    const url = `/api/art?thumb=${encodeURIComponent(newSrc)}`;
-    if (newSrc === lastSrc) return;
-    lastSrc = newSrc;
+  function loadImage(url, isFallback, sourceKey) {
+    clearDirectImageError();
 
     if (lowPowerMode) {
       pending = null;
       if (isBg) {
         node.style.backgroundImage = `url(${url})`;
+        if (!isFallback) {
+          const checkImage = new Image();
+          pending = checkImage;
+          checkImage.onload = () => {
+            if (pending !== checkImage) return;
+            pending = null;
+          };
+          checkImage.onerror = () => {
+            if (pending !== checkImage) return;
+            pending = null;
+            if (lastSrc === sourceKey) setFallbackDirect();
+          };
+          checkImage.src = url;
+        }
       } else {
+        if (!isFallback) {
+          directImageError = () => {
+            if (lastSrc === sourceKey) setFallbackDirect();
+          };
+          node.addEventListener("error", directImageError, { once: true });
+        }
         node.src = url;
       }
       return;
@@ -209,6 +272,15 @@ export function smoothImage(node, params) {
       if (pending !== img) return;
       pending = null;
 
+      if (lowPowerMode) {
+        if (isBg) {
+          node.style.backgroundImage = `url(${url})`;
+        } else {
+          node.src = url;
+        }
+        return;
+      }
+
       if (isBg) {
         fadeOutOldBackground(url, transitionMs, easing);
       } else {
@@ -216,9 +288,23 @@ export function smoothImage(node, params) {
       }
     };
     img.onerror = () => {
+      if (pending !== img) return;
       pending = null;
+      if (!isFallback && lastSrc === sourceKey) setFallbackDirect();
     };
     img.src = url;
+  }
+
+  function doLoad(newSrc) {
+    const sourceKey = typeof newSrc === "string" && newSrc.trim() ? newSrc : null;
+    if (sourceKey === lastSrc) return;
+    lastSrc = sourceKey;
+
+    const isFallback = !sourceKey;
+    const url = isFallback
+      ? fallbackSrc
+      : `/api/art?thumb=${encodeURIComponent(sourceKey)}`;
+    if (url) loadImage(url, isFallback, sourceKey);
   }
 
   doLoad(src);
@@ -226,12 +312,17 @@ export function smoothImage(node, params) {
   return {
     update(nextParams) {
       src = nextParams?.src;
+      if (nextParams?.fallbackSrc !== fallbackSrc) {
+        fallbackSrc = nextParams?.fallbackSrc;
+        lastSrc = Symbol("fallback-changed");
+      }
       isBg = !!nextParams?.isBg;
       lowPowerMode = !!nextParams?.lowPowerMode;
       doLoad(src);
     },
     destroy() {
       pending = null;
+      clearDirectImageError();
     },
   };
 }

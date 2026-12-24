@@ -32,9 +32,9 @@
     else console.log(output);
   }
 
-  let ALLOWED_PLAYERS = [];
-  let ALLOWED_USERS = [];
-  let ALLOWED_LIBRARIES = [];
+  // NOTE: session filtering (PLAYERS/USERS/LIBRARIES) is applied server-side,
+  // per source, using each source's own config. Applying the primary source's
+  // filter lists globally here would drop tracks from every other source.
   let ARTIST_DISPLAY = $state("both");
   let SHOW_USERNAME = $state(true);
   let SHOW_PROGRESS = $state(false);
@@ -221,6 +221,7 @@
       art:
         getValue(track, "parentThumb") ||
         getValue(track, "grandparentThumb") ||
+        getValue(track, "art") ||
         "",
       duration: Number(getValue(track, "duration") || 0),
       localOffset: Number(getValue(track, "viewOffset") || 0),
@@ -273,16 +274,6 @@
         ? String(config.LOG_LEVEL).toLowerCase()
         : "info";
 
-      // Normalize allowed lists to lowercase trimmed strings for robust matching
-      ALLOWED_PLAYERS = (Array.isArray(config.PLAYERS) ? config.PLAYERS : [])
-        .map((p) => String(p).toLowerCase().trim())
-        .filter(Boolean);
-      ALLOWED_USERS = (Array.isArray(config.USERS) ? config.USERS : [])
-        .map((u) => String(u).toLowerCase().trim())
-        .filter(Boolean);
-      ALLOWED_LIBRARIES = (Array.isArray(config.LIBRARIES) ? config.LIBRARIES : [])
-        .map((l) => String(l).toLowerCase().trim())
-        .filter(Boolean);
       // ARTIST_DISPLAY determines how to show artist info: 'track' = track artist only, 'album' = album artist only, 'both' = "album artist — track artist"
       ARTIST_DISPLAY = ["track", "album", "both"].includes(
         config.ARTIST_DISPLAY,
@@ -316,14 +307,7 @@
           : Boolean(config.LOW_POWER_MODE);
 
       configLoaded = true;
-      log("info", "Loaded runtime config", {
-        logLevel: LOG_LEVEL,
-        filters: {
-          players: ALLOWED_PLAYERS.length,
-          users: ALLOWED_USERS.length,
-          libraries: ALLOWED_LIBRARIES.length,
-        },
-      });
+      log("info", "Loaded runtime config", { logLevel: LOG_LEVEL });
     } catch (err) {
       log("error", "Failed to load runtime config", { error: err.message });
     }
@@ -360,35 +344,6 @@
       let newTracks = rawNodes.map((track) =>
         normalizeSession(track, fetchedAt),
       );
-
-      // Filter by allowed players if config is set
-      // Apply filters in a single pass (AND semantics)
-      const beforeFiltering = newTracks.length;
-      if (
-        ALLOWED_PLAYERS.length ||
-        ALLOWED_USERS.length ||
-        ALLOWED_LIBRARIES.length
-      ) {
-        newTracks = newTracks.filter((track) => {
-          try {
-            const p = String(track.player || "").toLowerCase().trim();
-            const u = String(track.user || "").toLowerCase().trim();
-            const l = String(track.library || "").toLowerCase().trim();
-            if (ALLOWED_PLAYERS.length && !ALLOWED_PLAYERS.includes(p)) return false;
-            if (ALLOWED_USERS.length && !ALLOWED_USERS.includes(u)) return false;
-            if (ALLOWED_LIBRARIES.length && !ALLOWED_LIBRARIES.includes(l)) return false;
-            return true;
-          } catch (error) {
-            log("error", "Failed to apply session filters", { error: error.message });
-            return false;
-          }
-        });
-        log("debug", "Applied session filters", {
-          received: beforeFiltering,
-          included: newTracks.length,
-          excluded: beforeFiltering - newTracks.length,
-        });
-      }
 
       const current = sessions;
       const activeSessionBefore = current[activeIndex || 0];

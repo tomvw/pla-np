@@ -1,3 +1,7 @@
+import crypto from "crypto";
+import fs from "fs";
+import path from "path";
+
 export const LOG_LEVELS = { silent: 0, error: 1, warn: 2, info: 3, debug: 4 };
 
 const OPTIONAL_BOOLEAN_KEYS = [
@@ -12,6 +16,19 @@ const OPTIONAL_BOOLEAN_KEYS = [
 const OPTIONAL_LIST_KEYS = ["PLAYERS", "USERS", "LIBRARIES"];
 
 export const SOURCE_TYPES = ["plex", "jellyfin", "subsonic"];
+
+export function configDirectorySignature(directory) {
+  return fs
+    .readdirSync(directory)
+    .filter((fileName) => /\.config\.json$/i.test(fileName))
+    .sort()
+    .map((fileName) => {
+      const contents = fs.readFileSync(path.join(directory, fileName));
+      const digest = crypto.createHash("sha256").update(contents).digest("hex");
+      return `${fileName}:${digest}`;
+    })
+    .join("|");
+}
 
 // Keys that belong in the global app config (config/app.config.json) rather
 // than per-source connection configs.

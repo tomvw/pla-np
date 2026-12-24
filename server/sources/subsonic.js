@@ -44,6 +44,9 @@ export function toTrack(entry, cfg) {
   const playerState = ["starting", "playing", "paused", "stopped"].includes(entry.state)
     ? entry.state
     : "playing";
+  const bitrate = Number(entry.bitRate ?? 0) || "";
+  const bitDepth = Number(entry.bitDepth ?? 0) || "";
+  const samplingRate = Number(entry.samplingRate ?? 0) || "";
   const track = {
     ratingKey: String(entry.id ?? ""),
     guid: `subsonic:${entry.id ?? ""}`,
@@ -61,7 +64,6 @@ export function toTrack(entry, cfg) {
     art: entry.coverArt
       ? `/rest/getCoverArt?id=${encodeURIComponent(String(entry.coverArt))}`
       : "",
-    librarySectionTitle: String(entry.album ?? ""),
     track: Number(entry.track ?? 0) || "",
     type: "music",
     Player: [
@@ -76,11 +78,14 @@ export function toTrack(entry, cfg) {
         Part: [
           {
             container: String(entry.suffix ?? entry.format ?? ""),
-            bitrate: Number(entry.bitRate ?? 0) || "",
+            bitrate,
             Stream: [
               {
                 streamType: 2,
                 codec: String(entry.format ?? ""),
+                bitrate,
+                bitDepth,
+                samplingRate,
               },
             ],
           },

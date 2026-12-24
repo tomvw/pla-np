@@ -14,7 +14,7 @@
     "preview": "vite preview",
     "start": "node server/index.js",
     "test": "node --test test",
-    "check": "node --check server/index.js && node --check server/config.js && node --check server/sources/index.js && node --check server/sources/util.js && node --check server/sources/plex.js && node --check server/sources/jellyfin.js && node --check server/sources/subsonic.js && node --check src/lib/playerDisplay.js && node --check src/lib/playerActions.js && node --check src/main.js",
+    "check": "node --check server/index.js && node --check server/config.js && node --check server/sessionFilters.js && node --check server/sources/index.js && node --check server/sources/util.js && node --check server/sources/plex.js && node --check server/sources/jellyfin.js && node --check server/sources/subsonic.js && node --check src/lib/playerDisplay.js && node --check src/lib/playerActions.js && node --check src/main.js",
     "lint": "npm run check"
   },
   "dependencies": {

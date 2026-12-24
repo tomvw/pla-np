@@ -2,6 +2,7 @@ import crypto from "crypto";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { fetchSessions, resolveArtwork, toTrack } from "../server/sources/subsonic.js";
+import { sessionMatchesFilters } from "../server/sessionFilters.js";
 
 test("Subsonic tracks expose the getCoverArt endpoint from the OpenSubsonic spec", () => {
   const track = toTrack({ id: "song-1", coverArt: "album/1" }, {});
@@ -29,6 +30,80 @@ test("Subsonic player ID is the fallback when the response omits its name", () =
   const track = toTrack({ id: "song-1", username: "alice", playerId: 7 }, {});
 
   assert.deepEqual(track.Player, [{ title: "Player 7", state: "playing" }]);
+});
+
+test("Subsonic maps now-playing bitrate, bit depth, and sample rate", () => {
+  const track = toTrack({
+    id: "song-1",
+    bitRate: 222,
+    bitDepth: 16,
+    samplingRate: 44_100,
+  }, {});
+  const part = track.Media[0].Part[0];
+  const stream = part.Stream[0];
+
+  assert.equal(part.bitrate, 222);
+  assert.equal(stream.bitrate, 222);
+  assert.equal(stream.bitDepth, 16);
+  assert.equal(stream.samplingRate, 44_100);
+});
+
+test("Subsonic user and player filters match array-shaped metadata", () => {
+  const track = toTrack(
+    { id: "song-1", username: "Alice", playerName: "Living Room" },
+    {},
+  );
+
+  assert.equal(
+    sessionMatchesFilters(track, { USERS: ["alice"], PLAYERS: ["living room"] }),
+    true,
+  );
+  assert.equal(sessionMatchesFilters(track, { USERS: ["bob"] }), false);
+});
+
+test("Subsonic ignores unsupported library filters but still applies user and player filters", () => {
+  const track = toTrack(
+    { id: "song-1", username: "Alice", playerName: "Living Room", album: "Album" },
+    {},
+  );
+
+  assert.equal(
+    sessionMatchesFilters(track, {
+      type: "subsonic",
+      USERS: ["alice"],
+      PLAYERS: ["living room"],
+      LIBRARIES: ["unrelated library"],
+    }),
+    true,
+  );
+  assert.equal(
+    sessionMatchesFilters(track, {
+      type: "subsonic",
+      USERS: ["bob"],
+      LIBRARIES: ["unrelated library"],
+    }),
+    false,
+  );
+  assert.equal(track.librarySectionTitle, undefined);
+});
+
+test("Plex user and player filters still match object-shaped metadata", () => {
+  const track = {
+    User: { title: "Alice" },
+    Player: { title: "Living Room" },
+  };
+
+  assert.equal(
+    sessionMatchesFilters(track, { USERS: ["alice"], PLAYERS: ["living room"] }),
+    true,
+  );
+});
+
+test("Plex library filters continue to match library names", () => {
+  const track = { librarySectionTitle: "Music" };
+
+  assert.equal(sessionMatchesFilters(track, { type: "plex", LIBRARIES: ["music"] }), true);
+  assert.equal(sessionMatchesFilters(track, { type: "plex", LIBRARIES: ["movies"] }), false);
 });
 
 test("Subsonic artwork requests include OpenSubsonic API key and protocol parameters", () => {

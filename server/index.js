@@ -14,6 +14,7 @@ import {
 } from "./config.js";
 import { getSource, inferTypeFromConfigPath, secretKeys as ALL_SECRET_KEYS } from "./sources/index.js";
 import { detectRasterImageContentType } from "./sources/util.js";
+import { sessionMatchesFilters } from "./sessionFilters.js";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -301,32 +302,6 @@ function ensureFreshConfig() {
 
 function activeSources() {
   return sources.filter((entry) => entry.errors.length === 0);
-}
-
-function normalizedFilterValues(values) {
-  return Array.isArray(values)
-    ? values.map((value) => String(value).toLowerCase().trim()).filter(Boolean)
-    : [];
-}
-
-function firstNestedValue(item, key) {
-  const value = item?.[key];
-  return Array.isArray(value) ? value[0] : value;
-}
-
-function sessionMatchesFilters(session, cfg = config) {
-  const players = normalizedFilterValues(cfg.PLAYERS);
-  const users = normalizedFilterValues(cfg.USERS);
-  const libraries = normalizedFilterValues(cfg.LIBRARIES);
-  const player = String(firstNestedValue(session?.Player, "title") || "").toLowerCase().trim();
-  const user = String(firstNestedValue(session?.User, "title") || "").toLowerCase().trim();
-  const library = String(session?.librarySectionTitle || "").toLowerCase().trim();
-
-  return (
-    (!players.length || players.includes(player)) &&
-    (!users.length || users.includes(user)) &&
-    (!libraries.length || libraries.includes(library))
-  );
 }
 
 function filterSessionPayload(payload, cfg) {

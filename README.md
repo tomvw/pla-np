@@ -105,7 +105,7 @@ Example Plex connection config (`config/plex.config.json`):
 | `TYPE` | per-source | `plex`, `jellyfin`, `subsonic` (case-insensitive) | Source type; optional when the file name already identifies it. |
 | `PLAYERS` | per-source | string array | Players to include; an empty array disables this filter. |
 | `USERS` | per-source | string array | Users to include; an empty array disables this filter. |
-| `LIBRARIES` | per-source | string array | Libraries to include; an empty array disables this filter. |
+| `LIBRARIES` | per-source | string array | Libraries to include; an empty array disables this filter. Jellyfin resolves the library through the playing item's ancestors; ignored for Subsonic because its now-playing API does not provide library identity. |
 | `LOG_LEVEL` | app | `silent`, `error`, `warn`, `info`, `debug` | Server and browser logging level. |
 | `ARTIST_DISPLAY` | app | `track`, `album`, `both` | Artist information to display. |
 | `SHOW_USERNAME` | app | boolean | Show usernames in client information. |

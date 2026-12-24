@@ -115,15 +115,17 @@ Example Plex connection config (`config/plex.config.json`):
 | `LOW_POWER_MODE` | app | boolean | Reduce animation and refresh work; use blurred fallback art for the background. |
 | `IMAGE_CACHE_ENABLED` | app | boolean | Enable the server-side artwork cache. |
 
-Jellyfin and Subsonic connection configs use the same shared behaviour. Their source-specific keys are:
+Connection configs use the same shared filters. Their source-specific keys are:
 
 | Option | Files | Values | Description |
 | :-- | :-- | :-- | :-- |
+| `PLEX_URL` | per-source | URL | URL of the Plex Media Server. |
+| `PLEX_TOKEN` | per-source | string | Plex authentication token, sent as `X-Plex-Token`. See [Plex's guide to finding an authentication token](https://support.plex.tv/articles/204059436-finding-an-authentication-token-x-plex-token/). |
 | `JELLYFIN_URL` | per-source | URL | URL of the Jellyfin server. |
 | `JELLYFIN_TOKEN` | per-source | string | Jellyfin API key (Dashboard → Advanced → API Keys). Sent as `Authorization: MediaBrowser Token="<key>"` (and `X-Emby-Token` for older servers). |
 | `SUBSONIC_URL` | per-source | URL | URL of the Subsonic-compatible server. |
-| `SUBSONIC_API_KEY` | per-source | string | Sent as the OpenSubsonic `apiKey` query parameter. When set, username/password authentication parameters are not sent. |
-| `SUBSONIC_USER` + `SUBSONIC_PASSWORD` | per-source | strings | Authenticates with the OpenSubsonic token scheme: `t` is MD5 of the password plus a random salt, sent alongside `u` and `s`. |
+| `SUBSONIC_API_KEY` | per-source | string | Optional; API-key authentication support depends on the Subsonic server implementation. When supported and set, it is sent as the OpenSubsonic `apiKey` query parameter, and username/password parameters are not sent. |
+| `SUBSONIC_USER` + `SUBSONIC_PASSWORD` | per-source | strings | Required when `SUBSONIC_API_KEY` is not set. Authenticates with the OpenSubsonic token scheme: `t` is MD5 of the password plus a random salt, sent alongside `u` and `s`. |
 
 `/api/health` reports the state of the global app config and every loaded source:
 
@@ -131,16 +133,7 @@ Jellyfin and Subsonic connection configs use the same shared behaviour. Their so
 { "status": "ok", "app": { "name": "app.config.json", "valid": true, "errors": [] }, "sources": [{ "type": "jellyfin", "name": "jellyfin.config.json", "valid": true }] }
 ```
 
-Config precedence: the global app config is the only place shared display and
-behaviour keys (`LOG_LEVEL`, `ARTIST_DISPLAY`, `SHOW_*`, `LOW_POWER_MODE`,
-`IMAGE_CACHE_ENABLED`) are read from. If a per-source file contains any of them,
-the loader strips the keys and logs a warning, so a source can never override
-app-wide settings. Source credentials, URLs, and filters come from files in
-`config/`; there is no environment-variable override for those JSON settings.
-Separate runtime operational variables are listed under
-[Server environment variables](#server-environment-variables). All real config
-files (`config/*.json`, including `app.config.json`) are git-ignored — only the
-`*.config.json.example` templates are committed.
+Config precedence: the global app config is the only place shared display and behaviour keys (`LOG_LEVEL`, `ARTIST_DISPLAY`, `SHOW_*`, `LOW_POWER_MODE`, `IMAGE_CACHE_ENABLED`) are read from. If a per-source file contains any of them, the loader strips the keys and logs a warning, so a source can never override app-wide settings. Source credentials, URLs, and filters come from files in `config/`; there is no environment-variable override for those JSON settings. Separate runtime operational variables are listed under [Server environment variables](#server-environment-variables). All real config files (`config/*.json`, including `app.config.json`) are git-ignored — only the `*.config.json.example` templates are committed.
 
 Configuration is kept server-side. Tokens or passwords are not sent to the browser. Changes are detected automatically while the server is running.
 

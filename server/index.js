@@ -5,6 +5,7 @@ import { fileURLToPath } from "url";
 import crypto from "crypto";
 import {
   APP_CONFIG_KEYS,
+  configDirectorySignature,
   LOG_LEVELS,
   normalizeSourceType,
   parsePositiveInteger,
@@ -173,6 +174,7 @@ let appConfigErrors = [];
 let configErrors = [];
 let sources = [];
 let configSignature = "";
+let configVersion = 0;
 
 function isImageCacheEnabled() {
   return appConfig.IMAGE_CACHE_ENABLED === undefined
@@ -220,7 +222,6 @@ function loadSourceConfigs() {
         name: fileName,
         cfg: parsed,
         errors,
-        signature: `${fileName}:${crypto.createHash("sha256").update(raw).digest("hex").slice(0, 12)}`,
       });
     } catch (err) {
       log("error", "Failed to load server config", { error: err.message, path: filePath });
@@ -229,7 +230,6 @@ function loadSourceConfigs() {
         name: fileName,
         cfg: {},
         errors: ["Failed to parse config file"],
-        signature: "",
       });
     }
   }
@@ -242,11 +242,8 @@ function loadSourceConfigs() {
       entry.errors.map((error) => `${entry.name}: ${error}`),
     ),
   ];
-  configSignature = loaded
-    .map((entry) => entry.signature)
-    .filter(Boolean)
-    .sort()
-    .join("|");
+  configSignature = configDirSignature();
+  configVersion += 1;
   log("info", "Loaded server config", {
     sources: loaded.map((entry) => ({ type: entry.type, name: entry.name, errors: entry.errors.length })),
     logLevel: getLogLevel(),
@@ -280,20 +277,16 @@ function loadAppConfigFile() {
   return { parsed, errors };
 }
 
-// Cheap freshness check: re-reads only when the set of config files changes
-// (name, mtime, or size). Called per request, so edits hot-reload promptly.
+// Content-based check also detects same-size edits on mounted Docker volumes.
+// Called per request so config changes are picked up without restarting.
 function configDirSignature() {
   try {
-    return fs
-      .readdirSync(CONFIG_DIR)
-      .filter((fileName) => CONFIG_FILE_RE.test(fileName))
-      .sort()
-      .map((fileName) => {
-        const stat = fs.statSync(path.join(CONFIG_DIR, fileName));
-        return `${fileName}:${stat.mtimeMs}:${stat.size}`;
-      })
-      .join("|");
-  } catch {
+    return configDirectorySignature(CONFIG_DIR);
+  } catch (err) {
+    if (err.code !== "ENOENT") {
+      log("error", "Failed to check config files", { error: err.message });
+      return `error:${err.code ?? "unknown"}`;
+    }
     return "";
   }
 }
@@ -414,7 +407,7 @@ app.get("/api/config", (req, res) => {
   const publicCfg = { ...config, ...appConfig };
   for (const key of secretKeySet) delete publicCfg[key];
   res.json({
-    CONFIG_VERSION: publicCfg.CONFIG_VERSION,
+    CONFIG_VERSION: configVersion,
     SHOW_USERNAME: publicCfg.SHOW_USERNAME,
     SHOW_PROGRESS: publicCfg.SHOW_PROGRESS,
     SHOW_MEDIAINFO: publicCfg.SHOW_MEDIAINFO,

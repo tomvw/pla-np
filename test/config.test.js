@@ -1,6 +1,10 @@
+import fs from "fs";
+import os from "os";
+import path from "path";
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  configDirectorySignature,
   parsePositiveInteger,
   validateConfig,
   validateAppConfig,
@@ -11,6 +15,25 @@ import {
 import { sources, getSource, secretKeys, inferTypeFromConfigPath } from "../server/sources/index.js";
 
 const valid = { PLEX_URL: "http://plex.local", PLEX_TOKEN: "token" };
+
+test("config directory signature detects same-size content changes and app config changes", (t) => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "pla-np-config-"));
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+
+  const sourcePath = path.join(directory, "plex.config.json");
+  const appPath = path.join(directory, "app.config.json");
+  fs.writeFileSync(sourcePath, '{"PLEX_TOKEN":"one"}');
+  fs.writeFileSync(appPath, '{"SHOW_PROGRESS":true}');
+  const initial = configDirectorySignature(directory);
+  assert.equal(configDirectorySignature(directory), initial);
+
+  fs.writeFileSync(sourcePath, '{"PLEX_TOKEN":"two"}');
+  const sourceChanged = configDirectorySignature(directory);
+  assert.notEqual(sourceChanged, initial);
+
+  fs.writeFileSync(appPath, '{"SHOW_PROGRESS":false}');
+  assert.notEqual(configDirectorySignature(directory), sourceChanged);
+});
 
 test("configuration validation rejects unsafe types", () => {
   assert.deepEqual(validateConfig({ ...valid, PLAYERS: "player", USERS: "user", LIBRARIES: [1] }).sort(), [

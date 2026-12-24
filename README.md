@@ -54,6 +54,7 @@ volumes:
 ```
 
 The app will be available at `http://localhost:3000`.
+Edits to `*.config.json` files in the mounted `config/` directory are detected automatically; the display refreshes within about 15 seconds.
 
 ## Configuration
 

@@ -1,4 +1,10 @@
 <script>
+  import fallback1 from "../assets/art/fallback1.png";
+  import fallback1Blur from "../assets/art/fallback1_blur.png";
+  import fallback2 from "../assets/art/fallback2.png";
+  import fallback2Blur from "../assets/art/fallback2_blur.png";
+  import fallback3 from "../assets/art/fallback3.png";
+  import fallback3Blur from "../assets/art/fallback3_blur.png";
   import { smoothImage, marquee } from "../lib/playerActions.js";
   import {
     format,
@@ -6,6 +12,7 @@
     getMediaInfoParts,
     getProgressPercent,
   } from "../lib/playerDisplay.js";
+  import { fromAction } from "svelte/attachments";
   import SessionOverlay from "./SessionOverlay.svelte";
 
   let {
@@ -23,6 +30,11 @@
 
   const mediaInfo = $derived(getMediaInfoParts(session));
   const clientInfo = $derived(getClientInfoParts(session, showUsername));
+  const fallbackArtworks = [fallback1, fallback2, fallback3];
+  const blurredFallbackArtworks = [fallback1Blur, fallback2Blur, fallback3Blur];
+  const fallbackIndex = Math.floor(Math.random() * fallbackArtworks.length);
+  const fallbackArtwork = fallbackArtworks[fallbackIndex];
+  const blurredFallbackArtwork = blurredFallbackArtworks[fallbackIndex];
   const overlayMatches =
     $derived(textOverlay && session.identityKey === textOverlay.identityKey);
 </script>
@@ -30,7 +42,12 @@
 <div class={`fade-slide ${isActive ? "visible" : ""}`}>
   <div
     class="bg"
-    use:smoothImage={{ src: session.art, isBg: true, lowPowerMode }}
+    {@attach fromAction(smoothImage, () => ({
+      src: lowPowerMode ? null : session.art,
+      fallbackSrc: lowPowerMode ? blurredFallbackArtwork : fallbackArtwork,
+      isBg: true,
+      lowPowerMode,
+    }))}
   ></div>
 
   <div class="player">
@@ -38,24 +55,28 @@
       <img
         class="art"
         alt="Album Art"
-        use:smoothImage={{ src: session.art, lowPowerMode }}
+        {@attach fromAction(smoothImage, () => ({
+          src: session.art,
+          fallbackSrc: fallbackArtwork,
+          lowPowerMode,
+        }))}
       />
     </div>
 
     <div class="info">
       <div
         class="title"
-        use:marquee={{ lowPowerMode, pageVisible }}
+        {@attach fromAction(marquee, () => ({ lowPowerMode, pageVisible }))}
       ><span>{session.title}</span></div>
       <div
         class="artist"
-        use:marquee={{ lowPowerMode, pageVisible }}
+        {@attach fromAction(marquee, () => ({ lowPowerMode, pageVisible }))}
       >
         <span>{renderedArtist}</span>
       </div>
       <div
         class="album"
-        use:marquee={{ lowPowerMode, pageVisible }}
+        {@attach fromAction(marquee, () => ({ lowPowerMode, pageVisible }))}
       >
         <span>{session.album}{#if session.year}{" "}({session.year}){/if}</span>
       </div>

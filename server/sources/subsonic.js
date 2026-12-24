@@ -6,19 +6,20 @@ import { trimBaseUrl, validateArtworkThumb, matchesArtPrefix } from "./util.js";
 export const type = "subsonic";
 export const secretKeys = ["SUBSONIC_API_KEY", "SUBSONIC_PASSWORD"];
 export const allowedArtPrefixes = ["/rest/getcoverart"];
+const API_VERSION = "1.16.1";
+const CLIENT_NAME = "pla-np";
 
 function authParams(cfg) {
   const params = new URLSearchParams();
   if (cfg.SUBSONIC_API_KEY) {
-    params.set("u", String(cfg.SUBSONIC_USER ?? ""));
-    params.set("t", String(cfg.SUBSONIC_API_KEY));
+    params.set("apiKey", String(cfg.SUBSONIC_API_KEY));
   } else {
-    // Legacy auth: u + md5(password) hex.
+    const salt = crypto.randomBytes(16).toString("hex");
     params.set("u", String(cfg.SUBSONIC_USER ?? ""));
-    params.set(
-      "t",
-      crypto.createHash("md5").update(String(cfg.SUBSONIC_PASSWORD ?? "")).digest("hex")
-    );
+    params.set("t", crypto.createHash("md5")
+      .update(`${String(cfg.SUBSONIC_PASSWORD ?? "")}${salt}`)
+      .digest("hex"));
+    params.set("s", salt);
   }
   return params;
 }
@@ -32,7 +33,17 @@ export function toTrack(entry, cfg) {
   const albumArtist = Array.isArray(entry.albumArtist)
     ? entry.albumArtist.join(", ")
     : String(entry.albumArtist ?? "");
-  const playerTitle = String(entry.player ?? username ?? "");
+  const playerName = [entry.playerName, entry.player].find(
+    (value) => typeof value === "string" && value.trim(),
+  );
+  const playerTitle = playerName
+    ? playerName.trim()
+    : entry.playerId !== undefined && entry.playerId !== null
+      ? `Player ${entry.playerId}`
+      : "";
+  const playerState = ["starting", "playing", "paused", "stopped"].includes(entry.state)
+    ? entry.state
+    : "playing";
   const track = {
     ratingKey: String(entry.id ?? ""),
     guid: `subsonic:${entry.id ?? ""}`,
@@ -48,7 +59,7 @@ export function toTrack(entry, cfg) {
     duration: durationSec * 1000,
     viewOffset: positionMs,
     art: entry.coverArt
-      ? `/rest/getCoverArt?id=${encodeURIComponent(String(entry.coverArt))}&size=300`
+      ? `/rest/getCoverArt?id=${encodeURIComponent(String(entry.coverArt))}`
       : "",
     librarySectionTitle: String(entry.album ?? ""),
     track: Number(entry.track ?? 0) || "",
@@ -56,8 +67,7 @@ export function toTrack(entry, cfg) {
     Player: [
       {
         title: playerTitle,
-        state: "playing",
-        product: "OpenSubsonic",
+        state: playerState,
       },
     ],
     User: [{ title: username }],
@@ -82,7 +92,7 @@ export function toTrack(entry, cfg) {
 }
 
 export async function fetchSessions(cfg, fetchWithTimeout) {
-  const params = new URLSearchParams({ f: "json", v: "1.80.0", c: "pla-np" });
+  const params = new URLSearchParams({ f: "json", v: API_VERSION, c: CLIENT_NAME });
   for (const [key, value] of authParams(cfg)) params.set(key, value);
   const url = `${trimBaseUrl(cfg.SUBSONIC_URL)}/rest/getNowPlaying.view?${params.toString()}`;
   const response = await fetchWithTimeout(url, {
@@ -97,11 +107,13 @@ export async function fetchSessions(cfg, fetchWithTimeout) {
   } catch {
     throw new Error("Subsonic returned invalid session data");
   }
-  const error = payload?.subsonic?.error ?? payload?.error;
+  // OpenSubsonic JSON wraps everything under the "subsonic-response" root key.
+  const body = payload?.["subsonic-response"] ?? payload;
+  const error = body?.error;
   if (error) {
     throw new Error(`Subsonic error ${error.code ?? ""}: ${error.message ?? "unknown"}`.trim());
   }
-  const nowPlaying = payload?.subsonic?.nowPlaying ?? payload?.nowPlaying ?? {};
+  const nowPlaying = body?.nowPlaying ?? {};
   const entries = Array.isArray(nowPlaying.entry)
     ? nowPlaying.entry
     : nowPlaying.entry
@@ -117,7 +129,17 @@ export function resolveArtwork(thumb, cfg) {
     throw new Error("Unsupported artwork path");
   }
   // Subsonic auth is query-based; append credentials to the cover-art request.
-  for (const [key, value] of authParams(cfg)) target.searchParams.set(key, value);
+  for (const [key, value] of authParams(cfg)) {
+    target.searchParams.set(key, value);
+  }
+  target.searchParams.set("v", API_VERSION);
+  target.searchParams.set("c", CLIENT_NAME);
   target.searchParams.set("f", "json");
-  return { url: target, headers: { Accept: "image/*,*/*" } };
+  const cacheUrl = new URL(target);
+  for (const key of ["apiKey", "u", "t", "s"]) cacheUrl.searchParams.delete(key);
+  return {
+    url: target,
+    headers: { Accept: "image/*,*/*" },
+    cacheKey: cacheUrl.toString(),
+  };
 }

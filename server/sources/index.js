@@ -15,7 +15,8 @@ export const sources = [plex, jellyfin, subsonic];
 export const sourcesByType = new Map(sources.map((source) => [source.type, source]));
 
 export function getSource(type) {
-  return sourcesByType.get(type) || null;
+  // Accept any casing ("TYPE" values may arrive uppercase in user configs).
+  return sourcesByType.get(String(type).trim().toLowerCase()) || null;
 }
 
 export const secretKeys = sources.flatMap((source) => source.secretKeys);
@@ -30,7 +31,7 @@ export function inferTypeFromConfigPath(filePath) {
     .toLowerCase();
   if (sourcesByType.has(stem)) return stem;
   console.warn(
-    `Config file "${path.basename(String(filePath || ""))}" has an unknown source type "${stem}"; falling back to "plex". Rename it or set "type" in the file.`
+    `Config file "${path.basename(String(filePath || ""))}" has an unknown source type "${stem}"; falling back to "plex". Rename it or set "TYPE" in the file.`
   );
   return "plex";
 }

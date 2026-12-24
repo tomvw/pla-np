@@ -16,8 +16,8 @@ dist/
 config/*.json
 
 # Allow example configs to be committed
-!config/*.example.json
-!public/config/*.example.json
+!config/*.config.json.example
+!public/config/*.config.json.example
 
 # =========================
 # Environment files

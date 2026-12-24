@@ -8,6 +8,10 @@ export const allowedArtPrefixes = ["/items/", "/artists/"];
 
 export function authHeaders(cfg) {
   return {
+    // Jellyfin authenticates with the MediaBrowser auth scheme on the
+    // Authorization header. Newer builds (e.g. 12.x) reject a bare
+    // X-Emby-Token header with 401, so send both for compatibility.
+    Authorization: `MediaBrowser Token="${cfg.JELLYFIN_TOKEN}"`,
     "X-Emby-Token": cfg.JELLYFIN_TOKEN,
   };
 }
@@ -47,7 +51,7 @@ export function toTrack(session) {
     duration: Math.round(runtimeTicks / 10000),
     viewOffset: Math.round(positionTicks / 10000),
     art: item.ImageTags?.Primary
-      ? `/items/${encodeURIComponent(String(item.Id ?? ""))}/images/primary`
+      ? `/Items/${encodeURIComponent(String(item.Id ?? ""))}/Images/Primary`
       : "",
     librarySectionTitle: String(item.LibrarySectionName ?? item.Album ?? ""),
     track: trackNumber,

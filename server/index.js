@@ -3,8 +3,16 @@ import fs from "fs";
 import path from "path";
 import { fileURLToPath } from "url";
 import crypto from "crypto";
-import { LOG_LEVELS, parsePositiveInteger, validateConfig } from "./config.js";
+import {
+  APP_CONFIG_KEYS,
+  LOG_LEVELS,
+  normalizeSourceType,
+  parsePositiveInteger,
+  validateAppConfig,
+  validateConfig,
+} from "./config.js";
 import { getSource, inferTypeFromConfigPath, secretKeys as ALL_SECRET_KEYS } from "./sources/index.js";
+import { detectRasterImageContentType } from "./sources/util.js";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -32,6 +40,7 @@ const REQUEST_TIMEOUT_MS = parsePositiveInteger(
 const ART_MAX_BYTES = parsePositiveInteger(process.env.ART_MAX_BYTES, 10 * 1024 * 1024);
 const CACHE_ADMIN_TOKEN = process.env.CACHE_ADMIN_TOKEN || "";
 const RASTER_ART_CONTENT_TYPES = new Set([
+  "image/avif",
   "image/gif",
   "image/jpeg",
   "image/png",
@@ -39,7 +48,7 @@ const RASTER_ART_CONTENT_TYPES = new Set([
 ]);
 
 function getLogLevel() {
-  const configured = String(config?.LOG_LEVEL || DEFAULT_LOG_LEVEL).toLowerCase();
+  const configured = String(appConfig?.LOG_LEVEL ?? DEFAULT_LOG_LEVEL).toLowerCase();
   return Object.hasOwn(LOG_LEVELS, configured) ? configured : DEFAULT_LOG_LEVEL;
 }
 
@@ -50,6 +59,23 @@ function log(level, message, details) {
   if (level === "error") console.error(output);
   else if (level === "warn") console.warn(output);
   else console.log(output);
+}
+
+function getSubsonicArtworkError(contentType, buffer) {
+  if (!contentType.includes("json")) return null;
+  let payload;
+  try {
+    payload = JSON.parse(buffer.toString("utf8"));
+  } catch {
+    return null;
+  }
+  const body = payload?.["subsonic-response"] ?? payload;
+  const error = body?.error;
+  if (!error) return null;
+  return {
+    code: String(error.code ?? ""),
+    message: String(error.message ?? "unknown").slice(0, 200),
+  };
 }
 
 // Image cache configuration (top-level so it's initialized once)
@@ -137,15 +163,21 @@ cleanupCache().catch(() => {});
 // every file is validated independently so one bad source can't break the rest.
 const CONFIG_DIR = path.resolve(__dirname, "..", "config");
 const CONFIG_FILE_RE = /\.config\.json$/i;
+// Global app settings (LOG_LEVEL, ARTIST_DISPLAY, SHOW_* flags, LOW_POWER_MODE,
+// IMAGE_CACHE_ENABLED) live in config/app.config.json. Per-server files hold
+// connection-only settings; any global keys found in them are stripped on load.
+const APP_CONFIG_FILE_NAME = "app.config.json";
 let config = {};
+let appConfig = {};
+let appConfigErrors = [];
 let configErrors = [];
 let sources = [];
 let configSignature = "";
 
 function isImageCacheEnabled() {
-  return config.IMAGE_CACHE_ENABLED === undefined
+  return appConfig.IMAGE_CACHE_ENABLED === undefined
     ? true
-    : Boolean(config.IMAGE_CACHE_ENABLED);
+    : Boolean(appConfig.IMAGE_CACHE_ENABLED);
 }
 
 function loadSourceConfigs() {
@@ -156,13 +188,31 @@ function loadSourceConfigs() {
   } catch {
     fileNames = [];
   }
+  const app = loadAppConfigFile();
+  appConfig = app.parsed;
+  appConfigErrors = app.errors.map((error) => ({ name: APP_CONFIG_FILE_NAME, error }));
+
   for (const fileName of fileNames.sort()) {
+    if (fileName.toLowerCase() === APP_CONFIG_FILE_NAME) continue;
     if (!CONFIG_FILE_RE.test(fileName)) continue;
     const filePath = path.join(CONFIG_DIR, fileName);
     const inferredType = inferTypeFromConfigPath(filePath);
     try {
       const raw = fs.readFileSync(filePath, "utf8");
       const parsed = JSON.parse(raw) || {};
+      // Global app keys belong in config/app.config.json only; strip them so a
+      // per-server file cannot override app-wide settings.
+      for (const key of APP_CONFIG_KEYS) {
+        if (parsed[key] !== undefined) {
+          delete parsed[key];
+          console.warn(`Ignoring "${key}" in ${fileName}; set it in ${APP_CONFIG_FILE_NAME} instead.`);
+        }
+      }
+      // Uppercase "TYPE" is the normalized spelling; map it onto the lowercase
+      // key so the rest of the loader (and validateConfig) stays uniform.
+      if (parsed.TYPE !== undefined && parsed.type === undefined) {
+        parsed.type = normalizeSourceType(parsed.TYPE);
+      }
       if (parsed.type === undefined || parsed.type === null) parsed.type = inferredType;
       const errors = validateConfig(parsed);
       loaded.push({
@@ -186,9 +236,12 @@ function loadSourceConfigs() {
   sources = loaded;
   const primary = loaded.find((entry) => entry.errors.length === 0);
   config = primary ? primary.cfg : {};
-  configErrors = loaded.flatMap((entry) =>
-    entry.errors.map((error) => `${entry.name}: ${error}`),
-  );
+  configErrors = [
+    ...appConfigErrors.map((entry) => `${entry.name}: ${entry.error}`),
+    ...loaded.flatMap((entry) =>
+      entry.errors.map((error) => `${entry.name}: ${error}`),
+    ),
+  ];
   configSignature = loaded
     .map((entry) => entry.signature)
     .filter(Boolean)
@@ -199,6 +252,32 @@ function loadSourceConfigs() {
     logLevel: getLogLevel(),
     configErrors,
   });
+}
+
+// Reads the global app config (config/app.config.json). Falls back to the
+// built-in defaults (empty object) when the file is missing or invalid.
+function loadAppConfigFile() {
+  const filePath = path.join(CONFIG_DIR, APP_CONFIG_FILE_NAME);
+  let parsed = {};
+  let errors = [];
+
+  try {
+    const raw = fs.readFileSync(filePath, "utf8");
+    parsed = JSON.parse(raw) || {};
+    errors = validateAppConfig(parsed);
+    if (errors.length) {
+      console.error(`Global app config is invalid; using defaults: ${errors.join("; ")}`);
+      parsed = {};
+    }
+  } catch (err) {
+    if (fs.existsSync(filePath)) {
+      errors = ["Failed to parse app.config.json"];
+      console.error("Failed to parse config/app.config.json:", err.message);
+      parsed = {};
+    }
+  }
+
+  return { parsed, errors };
 }
 
 // Cheap freshness check: re-reads only when the set of config files changes
@@ -330,7 +409,9 @@ app.get("/api/config", (req, res) => {
       .json({ error: "Invalid source configuration", details: configErrors });
   }
   const secretKeySet = new Set(ALL_SECRET_KEYS);
-  const publicCfg = { ...config };
+  // App-wide display settings come from the global app config; per-server
+  // files are connection-only (global keys are stripped on load).
+  const publicCfg = { ...config, ...appConfig };
   for (const key of secretKeySet) delete publicCfg[key];
   res.json({
     CONFIG_VERSION: publicCfg.CONFIG_VERSION,
@@ -429,7 +510,7 @@ app.get("/api/art", async (req, res) => {
     }
     if (!resolved) return res.status(400).send("Unsupported artwork path");
     const targetUrl = resolved.url.toString();
-    const keyStr = targetUrl;
+    const keyStr = resolved.cacheKey || targetUrl;
 
     const hash = crypto.createHash("sha256").update(keyStr).digest("hex");
     const dataPath = path.join(CACHE_DIR, hash);
@@ -486,14 +567,20 @@ app.get("/api/art", async (req, res) => {
       log("warn", "Source artwork request failed", { status: proxied.status });
       return res.status(502).send("Failed to fetch art");
     }
-    const contentType = (proxied.headers.get("content-type") || "image/jpeg")
+    const upstreamContentType = (proxied.headers.get("content-type") || "unknown")
       .split(";", 1)[0]
       .trim()
       .toLowerCase();
-    if (!RASTER_ART_CONTENT_TYPES.has(contentType)) {
+    const buffer = await readLimitedBody(proxied, ART_MAX_BYTES);
+    const contentType = detectRasterImageContentType(buffer);
+    if (!contentType) {
+      log("warn", "Source returned a non-image artwork response", {
+        contentType: upstreamContentType,
+        bytes: buffer.length,
+        subsonicError: getSubsonicArtworkError(upstreamContentType, buffer),
+      });
       return res.status(502).send("Source returned a non-image artwork response");
     }
-    const buffer = await readLimitedBody(proxied, ART_MAX_BYTES);
 
     if (cacheEnabled) {
       const tempSuffix = `${process.pid}.${crypto.randomUUID()}`;
@@ -625,6 +712,11 @@ app.get("/api/health", (req, res) => {
       name: entry.name,
       valid: entry.errors.length === 0,
     })),
+    app: {
+      name: APP_CONFIG_FILE_NAME,
+      valid: appConfigErrors.length === 0,
+      errors: appConfigErrors.map((entry) => entry.error),
+    },
   });
 });
 

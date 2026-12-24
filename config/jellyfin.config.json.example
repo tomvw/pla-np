@@ -1,15 +1,8 @@
 {
-  "type": "jellyfin",
+  "TYPE": "jellyfin",
   "JELLYFIN_URL": "http://your.jellyfin.url",
   "JELLYFIN_TOKEN": "your-jellyfin-api-key",
-  "LOG_LEVEL": "info",
   "PLAYERS": [],
   "USERS": [],
-  "LIBRARIES": [],
-  "SHOW_USERNAME": true,
-  "IMAGE_CACHE_ENABLED": true,
-  "LOW_POWER_MODE": false,
-  "SHOW_MEDIAINFO": true,
-  "SHOW_CLIENTINFO": true,
-  "SHOW_PROGRESS": true
+  "LIBRARIES": []
 }

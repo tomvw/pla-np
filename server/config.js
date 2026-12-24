@@ -13,6 +13,22 @@ const OPTIONAL_LIST_KEYS = ["PLAYERS", "USERS", "LIBRARIES"];
 
 export const SOURCE_TYPES = ["plex", "jellyfin", "subsonic"];
 
+// Keys that belong in the global app config (config/app.config.json) rather
+// than per-source connection configs.
+export const APP_CONFIG_KEYS = [
+  "LOG_LEVEL",
+  "ARTIST_DISPLAY",
+  ...OPTIONAL_BOOLEAN_KEYS,
+];
+
+// Normalize a source type from either a "TYPE" (preferred) or legacy "type"
+// key, case-insensitively. Returns the lowercased type or null.
+export function normalizeSourceType(value) {
+  if (typeof value !== "string") return null;
+  const normalized = value.trim().toLowerCase();
+  return SOURCE_TYPES.includes(normalized) ? normalized : null;
+}
+
 function isNonEmptyString(value) {
   return typeof value === "string" && value.trim() !== "";
 }
@@ -64,12 +80,24 @@ export function validateConfig(value) {
   const errors = [];
   const config = value && typeof value === "object" && !Array.isArray(value) ? value : {};
 
-  const type = config.type === undefined ? "plex" : config.type;
-  if (!SOURCE_TYPES.includes(type)) {
-    errors.push(`type must be one of: ${SOURCE_TYPES.join(", ")}`);
+  const hasTypeKey = config.TYPE !== undefined || config.type !== undefined;
+  const type = normalizeSourceType(config.TYPE ?? config.type);
+  if (hasTypeKey && type === null) {
+    errors.push(`TYPE must be one of: ${SOURCE_TYPES.map((t) => t.toUpperCase()).join(", ")}`);
   } else {
-    validateSource(errors, config, type);
+    validateSource(errors, config, type ?? "plex");
   }
+  for (const key of OPTIONAL_LIST_KEYS) {
+    if (config[key] !== undefined && !Array.isArray(config[key])) errors.push(`${key} must be an array`);
+    if (Array.isArray(config[key]) && config[key].some((item) => typeof item !== "string")) errors.push(`${key} must contain only strings`);
+  }
+  return errors;
+}
+
+export function validateAppConfig(value) {
+  const errors = [];
+  const config = value && typeof value === "object" && !Array.isArray(value) ? value : {};
+
   if (config.LOG_LEVEL !== undefined && !Object.hasOwn(LOG_LEVELS, String(config.LOG_LEVEL).toLowerCase())) {
     errors.push("LOG_LEVEL is invalid");
   }
@@ -78,10 +106,6 @@ export function validateConfig(value) {
   }
   for (const key of OPTIONAL_BOOLEAN_KEYS) {
     if (config[key] !== undefined && typeof config[key] !== "boolean") errors.push(`${key} must be boolean`);
-  }
-  for (const key of OPTIONAL_LIST_KEYS) {
-    if (config[key] !== undefined && !Array.isArray(config[key])) errors.push(`${key} must be an array`);
-    if (Array.isArray(config[key]) && config[key].some((item) => typeof item !== "string")) errors.push(`${key} must contain only strings`);
   }
   return errors;
 }
